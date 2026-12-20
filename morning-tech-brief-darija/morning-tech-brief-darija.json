@@ -1,0 +1,257 @@
+{
+  "name": "Morning Tech Brief in Darija (Pi 4)",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## قبل ما تشغّل / Fill in before you run\n\n**1. Gemini key**\nOpen the **Gemini brief** node > *Credential to connect with* > *Create new* > paste a free API key from aistudio.google.com/apikey\n(credential type: Google Gemini(PaLM) API)\n\n**2. Telegram**\nOpen the **Telegram** node > *Credential* > *Create new* > paste the bot token from @BotFather.\nThen set **Chat ID**: send /start to your bot, and read the id from @get_id_bot.\n\n**3. Time**\n**Schedule Trigger** node > Trigger at Hour / Trigger at Minute (08:00 now).\nWorkflow timezone is Africa/Casablanca (Workflow Settings > Timezone).\n\n**4. Feeds (optional)**\nOpen **Feed list** to add or remove RSS URLs. One line per feed.\n\n**5. Activate** the workflow (top right), otherwise the schedule never fires.",
+        "height": 520,
+        "width": 480,
+        "color": 4
+      },
+      "id": "0f0e1d2c-0001-4a10-8a10-000000000001",
+      "name": "Sticky Note - Setup",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -800,
+        -540
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "days",
+              "daysInterval": 1,
+              "triggerAtHour": 8,
+              "triggerAtMinute": 0
+            }
+          ]
+        }
+      },
+      "id": "0f0e1d2c-0002-4a10-8a10-000000000002",
+      "name": "Every day 08:00",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.4,
+      "position": [
+        -260,
+        -60
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "// Sources: three English-language tech/IT feeds that resolve and return items today.\n// To add a source, add a line. To drop one, delete a line.\nreturn [\n  { json: { name: 'The Register', url: 'https://www.theregister.com/headlines.atom' } },\n  { json: { name: 'Ars Technica', url: 'https://feeds.arstechnica.com/arstechnica/technology-lab' } },\n  { json: { name: 'BleepingComputer', url: 'https://www.bleepingcomputer.com/feed/' } },\n];"
+      },
+      "id": "0f0e1d2c-0003-4a10-8a10-000000000003",
+      "name": "Feed list",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -60,
+        -60
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{ $json.url }}",
+        "options": {}
+      },
+      "id": "0f0e1d2c-0004-4a10-8a10-000000000004",
+      "name": "RSS Read",
+      "type": "n8n-nodes-base.rssFeedRead",
+      "typeVersion": 1.2,
+      "position": [
+        140,
+        -60
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "// Merge the items from all feeds, drop duplicates, and build the prompt.\n// Works even when some feeds failed: those arrive as items with an `error` field.\nconst MAX_ITEMS = 12;\n\n// Strip HTML, decode the entities feeds love to send, collapse whitespace.\nfunction clean(value) {\n  return String(value || '')\n    .replace(/<[^>]*>/g, ' ')\n    .replace(/&nbsp;/gi, ' ')\n    .replace(/&amp;/gi, '&')\n    .replace(/&quot;/gi, '\"')\n    .replace(/&#0?39;/gi, \"'\")\n    .replace(/&apos;/gi, \"'\")\n    .replace(/&lt;/gi, '<')\n    .replace(/&gt;/gi, '>')\n    .replace(/&#\\d+;/g, ' ')\n    .replace(/\\s+/g, ' ')\n    .trim();\n}\n\nconst feedNames = $('Feed list').all().map((i) => i.json.name);\nconst buckets = feedNames.map(() => []);\nconst leftovers = [];\nconst seen = new Set();\nconst failedFeeds = [];\n\nfor (const item of items) {\n  const d = item.json || {};\n  const paired = item.pairedItem;\n  const idx = Array.isArray(paired) ? paired[0] && paired[0].item : paired && paired.item;\n\n  if (d.error) {\n    if (typeof idx === 'number' && feedNames[idx]) failedFeeds.push(feedNames[idx]);\n    continue;\n  }\n\n  const title = clean(d.title);\n  if (!title) continue;\n\n  const key = title.toLowerCase();\n  if (seen.has(key)) continue;\n  seen.add(key);\n\n  const snippet = clean(d.contentSnippet || d.content).slice(0, 160);\n\n  const entry = { title, snippet };\n  if (typeof idx === 'number' && buckets[idx]) buckets[idx].push(entry);\n  else leftovers.push(entry);\n}\n\n// Take items round-robin so one chatty feed cannot fill the whole list.\nconst chosen = [];\nconst queues = buckets.filter((b) => b.length).concat(leftovers.length ? [leftovers] : []);\nlet cursor = 0;\nwhile (chosen.length < MAX_ITEMS && queues.some((q) => q.length)) {\n  const q = queues[cursor % queues.length];\n  if (q.length) chosen.push(q.shift());\n  cursor++;\n  if (cursor > 500) break;\n}\n\nconst headlines = chosen\n  .map((it, i) => (i + 1) + '. ' + it.title + (it.snippet ? ' | ' + it.snippet : ''))\n  .join('\\n');\n\nconst prompt = [\n  'You write a short morning tech brief for a Moroccan IT administrator who runs Linux servers, Docker containers and networking gear.',\n  'Below are today headlines from tech news feeds. Choose the 3 or 4 items that matter most for someone who works with servers, networking, security, cloud infrastructure and self-hosting. Skip consumer gadget, celebrity and funding news unless it changes how servers or networks are run.',\n  'Write the brief in Moroccan Darija, in Arabic script, the way Moroccans write it in messages. One line per item, plain and concrete. No hype, no emoji, no markdown, no hashtags, no English sentences. Keep technical terms as they are (Linux, Docker, DNS, VPN, TLS). Start with one short greeting line, then a numbered list of the chosen items. Six lines maximum, nothing else.',\n  '',\n  'Headlines:',\n  headlines,\n].join('\\n');\n\nreturn [\n  {\n    json: {\n      total: chosen.length,\n      headlines,\n      prompt,\n      failedFeeds: failedFeeds.join(', '),\n    },\n  },\n];"
+      },
+      "id": "0f0e1d2c-0005-4a10-8a10-000000000005",
+      "name": "Collect headlines",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        360,
+        -60
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "text",
+        "operation": "message",
+        "modelId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "models/gemini-3.8-flash"
+        },
+        "messages": {
+          "values": [
+            {
+              "content": "={{ $json.prompt }}",
+              "role": "user"
+            }
+          ]
+        },
+        "simplify": true,
+        "jsonOutput": false,
+        "options": {
+          "systemMessage": "You write short, plain morning briefs in Moroccan Darija in Arabic script. No emoji, no hype, no marketing language.",
+          "maxOutputTokens": 8192
+        }
+      },
+      "id": "0f0e1d2c-0006-4a10-8a10-000000000006",
+      "name": "Gemini brief",
+      "type": "@n8n/n8n-nodes-langchain.googleGemini",
+      "typeVersion": 1.2,
+      "position": [
+        600,
+        -60
+      ],
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 15000
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "// Never let the run die silently: whatever came back, produce one message.\nconst collected = ($('Collect headlines').first() || {}).json || {};\n\nconst NO_NEWS =\n  'ما لقيتش أخبار جديدة من الفيدات ديال اليوم. يمكن المشكل فالاتصال ولا الفيدات واقفين. عاود جرب من بعد شوية.';\nconst MODEL_FAILED =\n  'ما قدرتش نوصل لـ Gemini دابا، هاهي العناوين الخام ديال هاد الصباح:';\n\nfunction textFromModel(item) {\n  const j = item || {};\n  if (j.error) return '';\n  const parts =\n    (j.content && j.content.parts) ||\n    (j.candidates && j.candidates[0] && j.candidates[0].content && j.candidates[0].content.parts) ||\n    [];\n  const out = [];\n  for (const p of parts) {\n    if (p && typeof p.text === 'string' && p.thought !== true) out.push(p.text);\n  }\n  let t = out.join('').trim();\n  if (!t && typeof j.mergedResponse === 'string') t = j.mergedResponse.trim();\n  if (!t && typeof j.text === 'string') t = j.text.trim();\n  return t;\n}\n\nlet text;\nif (!collected.total) {\n  text = NO_NEWS;\n} else {\n  const modelText = textFromModel(items[0] && items[0].json);\n  text = modelText || (MODEL_FAILED + '\\n\\n' + collected.headlines).slice(0, 3500);\n}\n\nreturn [{ json: { text } }];"
+      },
+      "id": "0f0e1d2c-0007-4a10-8a10-000000000007",
+      "name": "Build message",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        -60
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "sendMessage",
+        "chatId": "PUT_YOUR_TELEGRAM_CHAT_ID_HERE",
+        "text": "={{ $json.text }}",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "id": "0f0e1d2c-0008-4a10-8a10-000000000008",
+      "name": "Send to Telegram",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.3,
+      "position": [
+        1100,
+        -60
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 10000
+    },
+    {
+      "parameters": {
+        "content": "## How it behaves when things break\n\n- **A feed is down or slow**: *RSS Read* continues, the other feeds still count, the run does not stop.\n- **Gemini errors, times out or returns empty**: *Build message* still sends the raw headline list with a one-line Darija apology.\n- **No feed returns anything**: it sends a one-line Darija message instead of dying.\n- **Telegram retries twice** before the execution is marked failed, so a flaky Pi network does not lose the brief.\n- Node order: Trigger > Feed list > RSS Read (x3, one per feed) > Collect > Gemini > Build message > Telegram.",
+        "height": 340,
+        "width": 520,
+        "color": 5
+      },
+      "id": "0f0e1d2c-0009-4a10-8a10-000000000009",
+      "name": "Sticky Note - Behaviour",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        340,
+        240
+      ]
+    }
+  ],
+  "connections": {
+    "Every day 08:00": {
+      "main": [
+        [
+          {
+            "node": "Feed list",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Feed list": {
+      "main": [
+        [
+          {
+            "node": "RSS Read",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "RSS Read": {
+      "main": [
+        [
+          {
+            "node": "Collect headlines",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Collect headlines": {
+      "main": [
+        [
+          {
+            "node": "Gemini brief",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gemini brief": {
+      "main": [
+        [
+          {
+            "node": "Build message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build message": {
+      "main": [
+        [
+          {
+            "node": "Send to Telegram",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Africa/Casablanca"
+  },
+  "staticData": null,
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": []
+}
